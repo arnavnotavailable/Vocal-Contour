@@ -1,0 +1,41 @@
+# Build & compiler artifacts
+build/
+out/
+release-artifacts/
+*.obj
+*.o
+*.exe
+*.lib
+*.exp
+*.pdb
+*.ilk
+*.vst3
+VocalContour-Setup.exe
+
+# Packaged binaries (keep NOTICE.txt tracked for NSIS installer)
+dist/*
+!dist/NOTICE.txt
+
+# Vendored or fetched dependencies
+JUCE/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Logs & temporary files
+*.log
+*.tmp
+*.part
+scratch/
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/
+.vs/
+*.swp
+*.swo

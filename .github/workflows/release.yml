@@ -1,0 +1,148 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & Release Windows x64 VST3
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate release tag format
+        id: tag
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $pattern = '^v([0-9]+\.[0-9]+\.[0-9]+)(-(alpha|beta|rc)(\.[0-9]+)?)?$'
+          if ($tag -notmatch $pattern) {
+            Write-Error @"
+          Invalid release tag '$tag'.
+          Expected SemVer tag matching: $pattern
+          Examples: v1.0.0, v1.0.0-alpha.1, v1.0.0-beta.1, v1.0.0-rc.1
+          "@
+            exit 1
+          }
+          $baseVersion = $Matches[1]
+          $channel = $Matches[3]
+          $isPrerelease = [bool]$channel
+          $suffix = switch ($channel) {
+            'alpha' { ' (Alpha)' }
+            'beta'  { ' (Beta)' }
+            'rc'    { ' (RC)' }
+            default { '' }
+          }
+          $title = "Vocal Contour $tag$suffix"
+
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "base_version=$baseVersion" >> $env:GITHUB_OUTPUT
+          "is_prerelease=$($isPrerelease.ToString().ToLower())" >> $env:GITHUB_OUTPUT
+          "title=$title" >> $env:GITHUB_OUTPUT
+          Write-Host "Validated tag: $title (base=$baseVersion, prerelease=$isPrerelease)"
+
+      - name: Sync version into project manifests
+        run: |
+          $ver = "${{ steps.tag.outputs.base_version }}"
+          (Get-Content CMakeLists.txt -Raw) -replace 'project\(VocalContour VERSION [0-9]+\.[0-9]+\.[0-9]+', "project(VocalContour VERSION $ver" | Set-Content CMakeLists.txt -NoNewline
+          (Get-Content installer.nsi -Raw) `
+            -replace 'BrandingText "Vocal Contour [^"]+"', "BrandingText `"Vocal Contour $ver`"" `
+            -replace '"DisplayVersion" "[^"]+"', "`"DisplayVersion`" `"$ver`"" | Set-Content installer.nsi -NoNewline
+          (Get-Content dist/NOTICE.txt -Raw) -replace 'Vocal Contour [0-9]+\.[0-9]+\.[0-9]+', "Vocal Contour $ver" | Set-Content dist/NOTICE.txt -NoNewline
+
+      - name: Setup MSVC Developer Environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Run DSP unit tests
+        run: |
+          New-Item -ItemType Directory -Force -Path build | Out-Null
+          cl /nologo /O2 /EHsc /std:c++17 /D_USE_MATH_DEFINES test\test_engine.cpp /Fe:build\test_engine.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\build\test_engine.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Configure CMake (Release x64)
+        run: |
+          cmake -B build -G "Visual Studio 17 2022" -A x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build Release VocalContour_VST3
+        run: |
+          cmake --build build --config Release --target VocalContour_VST3 -j 2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package VST3 zip, NSIS installer, and SHA256SUMS.txt
+        run: |
+          $tag = "${{ steps.tag.outputs.tag }}"
+          $vst3Bundle = "build\VocalContour_artefacts\Release\VST3\Vocal Contour.vst3"
+          $vst3Bin = "$vst3Bundle\Contents\x86_64-win\Vocal Contour.vst3"
+          if (-not (Test-Path $vst3Bin)) {
+            Write-Error "Built VST3 binary missing at $vst3Bin"
+            exit 1
+          }
+
+          New-Item -ItemType Directory -Force -Path release-artifacts | Out-Null
+
+          # Portable VST3 archive
+          $zipStage = "build\zip-stage"
+          Remove-Item -Recurse -Force $zipStage -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path "$zipStage\Vocal Contour.vst3" | Out-Null
+          Copy-Item -Recurse -Force "$vst3Bundle\*" "$zipStage\Vocal Contour.vst3\"
+          Copy-Item -Force "dist\NOTICE.txt" "$zipStage\Vocal Contour.vst3\NOTICE.txt"
+          $zipPath = "release-artifacts\VocalContour-$tag-win64-vst3.zip"
+          Compress-Archive -Path "$zipStage\Vocal Contour.vst3" -DestinationPath $zipPath -Force
+
+          # Windows NSIS installer
+          Copy-Item -Force $vst3Bin "dist\VocalContour.dll"
+          makensis installer.nsi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exePath = "release-artifacts\VocalContour-$tag-win64-setup.exe"
+          Move-Item -Force "VocalContour-Setup.exe" $exePath
+
+          # SHA-256 checksums
+          $hashes = Get-ChildItem release-artifacts -File | Sort-Object Name | ForEach-Object {
+            $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+            "$h  $($_.Name)"
+          }
+          $hashes | Set-Content "release-artifacts\SHA256SUMS.txt" -Encoding ascii
+          Get-Content "release-artifacts\SHA256SUMS.txt"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ steps.tag.outputs.tag }}"
+          $title = "${{ steps.tag.outputs.title }}"
+          $isPrerelease = "${{ steps.tag.outputs.is_prerelease }}" -eq "true"
+          $notes = @"
+          ## Vocal Contour $tag
+
+          ### Downloads
+          - **Installer:** ``VocalContour-$tag-win64-setup.exe``
+          - **Portable VST3:** ``VocalContour-$tag-win64-vst3.zip``
+          - **Checksums:** ``SHA256SUMS.txt``
+
+          > **Unsigned binary notice:** These Windows binaries are not code-signed. Windows SmartScreen may show a warning on first run; verify integrity against ``SHA256SUMS.txt`` if desired.
+          "@
+
+          $ghArgs = @(
+            "release", "create", $tag,
+            "--title", $title,
+            "--notes", $notes,
+            "--generate-notes"
+          )
+          if ($isPrerelease) { $ghArgs += "--prerelease" }
+          $artifacts = Get-ChildItem release-artifacts -File | Select-Object -ExpandProperty FullName
+          & gh @ghArgs @artifacts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

@@ -1,0 +1,8 @@
+Vocal Contour 1.0.0 - VST3 effect plugin
+
+Built with JUCE (https://juce.com), used under the AGPLv3 licence.
+Source code and build instructions are available in the Vocal Contour GitHub repository.
+
+Fonts: DM Serif Display, DM Sans, DM Mono (c) Colophon Foundry, SIL Open Font License 1.1.
+
+Vocal Contour is unsigned software. Windows SmartScreen may warn when you run the installer.
